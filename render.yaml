@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: stalzone-builder
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: '22'
