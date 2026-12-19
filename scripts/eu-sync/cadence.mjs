@@ -3,9 +3,10 @@ import {appendFileSync} from 'node:fs'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
-const period=300_000
-const handoff=15_000
-const maxPasses=12
+// Five minutes is the maximum target age, not the time to wait between passes.
+const period=240_000
+const handoff=40_000
+const maxPasses=15
 
 // A newer run waits in the workflow concurrency group until this run exits.
 export function waiting(runs,id){
@@ -31,7 +32,7 @@ function refresh(){
 	// Each pass has its own EXBO token cache and lot cache.
 	const {GH_TOKEN,GITHUB_OUTPUT,...env}=process.env
 	const run=fileURLToPath(new URL('./run.mjs',import.meta.url))
-	const result=spawnSync(process.execPath,[run],{env,stdio:'inherit',timeout:280_000})
+	const result=spawnSync(process.execPath,[run],{env,stdio:'inherit',timeout:260_000})
 	return result.status===0
 }
 
@@ -49,7 +50,7 @@ export async function maintain({passes=maxPasses,now=Date.now,wait=sleep,queued=
 		if(i+1===passes){
 			// A single handoff is possible only after a fully successful window.
 			if(renew&&!failed){
-				await wait(Math.max(0,next-30000-now()))
+				await wait(Math.max(0,next-50000-now()))
 				if(!await queued())renew()
 			}
 			break

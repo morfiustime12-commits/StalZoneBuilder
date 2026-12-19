@@ -60,7 +60,7 @@ jobs:
               const repeated=runs.length>=3&&runs.slice(0,3).every(r=>r.conclusion!=='success')
               return Math.max(0,Date.parse(last.updated_at)+(repeated?900000:300000)-Date.now())
             }
-            return Math.max(0,Date.parse(last.run_started_at??last.created_at)+270000-Date.now())
+            return Math.max(0,Date.parse(last.run_started_at??last.created_at)+200000-Date.now())
           }
           async function recover(){
             // A direct dispatch arrives a few seconds before the parent finishes.

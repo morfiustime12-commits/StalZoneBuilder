@@ -2,7 +2,10 @@ import type { Lot } from './euLots'
 
 const cache=new Map<string,{lots:Lot[];at:number}>()
 const scheduled=process.env.EU_SCHEDULED==='1'
-const interval=scheduled?480:1200
+// Pace starts independently of the time EXBO takes to return a lot list.
+export const scheduledInterval=420
+export const scheduledConcurrency=36
+const interval=scheduled?scheduledInterval:1200
 let next=0
 let queue=Promise.resolve()
 const pending=new Map<string,Promise<{lots:Lot[];at:number}>>()
@@ -70,7 +73,7 @@ async function requestLots(id:string) {
 			const {lots}=await response.json()
 			if(!Array.isArray(lots))throw Error('payload')
 			const data={lots:lots as Lot[],at:Date.now()}
-			cache.set(id,data)
+			if(!scheduled)cache.set(id,data)
 			return data
 		}catch(e){
 			if(!(e instanceof Error)||e.message!=='auth')throw e
@@ -85,7 +88,7 @@ export function fetchLots(id:string){
 	if(cached&&Date.now()-cached.at<300000)return Promise.resolve(cached)
 	const task=pending.get(id)
 	if(task)return task
-	if(pending.size>=(scheduled?18:10))return Promise.reject(Error('limit'))
+	if(pending.size>=(scheduled?scheduledConcurrency:10))return Promise.reject(Error('limit'))
 	const result=requestLots(id).finally(()=>pending.delete(id))
 	pending.set(id,result)
 	return result
