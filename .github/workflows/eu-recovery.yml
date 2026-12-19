@@ -1,0 +1,87 @@
+name: EU auction recovery
+on:
+  workflow_run:
+    workflows: ['EU auction prices']
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '8,23,38,53 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: builder-eu-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    if: >-
+      github.ref == 'refs/heads/main' && vars.EU_PRICE_SYNC_ENABLED == 'true' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_branch == 'main' &&
+         (github.event.workflow_run.event == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # No checkout, artifacts, caches, EXBO or Neon secrets in this privileged workflow.
+      - name: Restore EU refresh if no run is active or queued
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import {setTimeout as wait} from 'node:timers/promises'
+          const url='https://api.github.com/repos/'+process.env.GITHUB_REPOSITORY+'/actions/workflows/eu-prices.yml'
+          const headers={Authorization:'Bearer '+process.env.GH_TOKEN,Accept:'application/vnd.github+json'}
+          async function get(path){
+            const r=await fetch(url+path,{headers,redirect:'error',signal:AbortSignal.timeout(15000)})
+            if(!r.ok)throw Error('GitHub API '+r.status)
+            return r.json()
+          }
+          async function inspect(){
+            if((await get('')).state!=='active')return null
+            const {workflow_runs:runs}=await get('/runs?branch=main&per_page=30')
+            if(runs.some(r=>r.status!=='completed'))return null
+            return runs
+          }
+          function delay(runs){
+            if(!runs.length)return 0
+            const last=runs[0]
+            // A killed worker can leave the database lease held for five minutes.
+            if(last.conclusion!=='success'){
+              const repeated=runs.length>=3&&runs.slice(0,3).every(r=>r.conclusion!=='success')
+              return Math.max(0,Date.parse(last.updated_at)+(repeated?900000:300000)-Date.now())
+            }
+            return Math.max(0,Date.parse(last.run_started_at??last.created_at)+270000-Date.now())
+          }
+          async function recover(){
+            for(let attempt=0;attempt<3;attempt++){
+              try{
+                const runs=await inspect()
+                if(!runs){console.log('EU workflow busy or paused. No dispatch.');return}
+                const ms=delay(runs)
+                if(ms>0){
+                  console.log('Waiting before recovery (seconds)',Math.ceil(ms/1000))
+                  await wait(ms)
+                }
+                // Recheck even after a timeout during an earlier dispatch.
+                const current=await inspect()
+                if(!current||current[0]?.id!==runs[0]?.id){console.log('Another run took over.');return}
+                const result=await fetch(url+'/dispatches',{
+                  method:'POST',headers:{...headers,'Content-Type':'application/json'},
+                  body:JSON.stringify({ref:'main',inputs:{mode:'continue'}}),
+                  redirect:'error',signal:AbortSignal.timeout(15000)
+                })
+                if(!result.ok)throw Error('Dispatch failed '+result.status)
+                console.log('Restored EU refresh on main.')
+                return
+              }catch(e){
+                if(attempt===2)throw e
+                await wait(10000*(attempt+1))
+              }
+            }
+          }
+          await recover()
+          JS
