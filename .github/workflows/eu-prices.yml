@@ -71,3 +71,28 @@ jobs:
           if [[ "$pending" == 0 ]]; then
             gh workflow run eu-prices.yml --ref main -R "$GITHUB_REPOSITORY" -f mode=continue
           fi
+
+  # GitHub can suppress workflow_run for runs dispatched with GITHUB_TOKEN.
+  # Send a separate recovery event on missing/failed handoff, even on failure.
+  verify-continuation:
+    needs: [sync, handoff]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && vars.EU_PRICE_SYNC_ENABLED == 'true' &&
+      (needs.sync.result != 'success' || needs.handoff.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Ask the independent recovery workflow to check this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if gh workflow run eu-recovery.yml -R "$GITHUB_REPOSITORY" --ref main -f after="$GITHUB_RUN_ID"; then
+              exit 0
+            fi
+          done
+          exit 1
