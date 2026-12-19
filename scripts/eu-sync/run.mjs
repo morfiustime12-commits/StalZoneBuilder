@@ -11,7 +11,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 // Dispatch at the EXBO rate, leaving unsent IDs in this queue so a retry
 // can use the next free slot. Keep persistence independent of slow downloads.
 export async function collect(ids,load,save,deadline,{
-	spacing=scheduledInterval,concurrency=scheduledConcurrency,flushMs=3000
+	spacing=scheduledInterval,concurrency=scheduledConcurrency,flushMs=3000,writeRetryMs=600,diagnostics
 }={}){
 	const queue=ids.slice()
 	const retries=new Map()
@@ -28,18 +28,32 @@ export async function collect(ids,load,save,deadline,{
 				await save(batch)
 				saved+=batch.length
 			}catch{
-				failed+=batch.length
-				stop=true
+				if(diagnostics)diagnostics.writeRetries++
+				await sleep(writeRetryMs)
+				try{
+					await save(batch)
+					saved+=batch.length
+				}catch{
+					failed+=batch.length
+					stop=true
+				}
 			}
 		})
 	}
 	async function fetchOne(id){
+		const sent=Date.now()
 		try{
 			const {lots,at}=await load(id)
 			entries.push({id,prices:groupLots(id,artifacts.has(id),lots,at),at})
 			if(entries.length===1)timer=setTimeout(flush,flushMs)
 			if(entries.length>=8)flush()
 		}catch(e){
+			if(diagnostics){
+				if(e.name==='TimeoutError')diagnostics.timeouts++
+				else if(e.message==='limit')diagnostics.limits++
+				else if(e.message==='auth')diagnostics.authErrors++
+				else diagnostics.otherErrors++
+			}
 			const n=retries.get(id)??0
 			if(e.message==='limit'||e.message==='auth'){
 				stop=true
@@ -48,6 +62,8 @@ export async function collect(ids,load,save,deadline,{
 				retries.set(id,n+1)
 				queue.unshift(id)
 			}else failed++
+		}finally{
+			if(diagnostics)diagnostics.maxFetchMs=Math.max(diagnostics.maxFetchMs,Date.now()-sent)
 		}
 	}
 	while(!stop&&Date.now()<deadline&&(queue.length||active.size)){
@@ -88,12 +104,21 @@ export async function main(){
 		// Oldest first to recover missed positions after a transient failure.
 		const ids=[...articles].sort((a,b)=>(ages.get(a)??0)-(ages.get(b)??0))
 		let maxGap=0,maxAge=0,maxWriteDelay=0,late=0
+		const diagnostics={timeouts:0,limits:0,authErrors:0,otherErrors:0,writeRetries:0,maxFetchMs:0}
 		const result=await collect(ids,fetchLots,async entries=>{
 			const written=await sql`insert into public.builder_eu_prices(item_id,prices,checked_at)
 				select id,prices,to_timestamp(at/1000.0) from jsonb_to_recordset(${JSON.stringify(entries)}::jsonb) as t(id text, prices jsonb, at bigint)
 				on conflict(item_id) do update set prices=excluded.prices,checked_at=excluded.checked_at
 				where builder_eu_prices.checked_at<excluded.checked_at returning item_id`
-			if(written.length!==entries.length)throw Error('write count mismatch')
+			if(written.length!==entries.length){
+				// A lost acknowledgement or a newer manual check can make the
+				// guarded upsert skip a row. Verify it without rewriting its time.
+				const expected=entries.map(({id,at})=>({id,at}))
+				const [verified]=await sql`select count(*)::int as n
+					from jsonb_to_recordset(${JSON.stringify(expected)}::jsonb) as t(id text, at bigint)
+					join public.builder_eu_prices p on p.item_id=t.id and p.checked_at>=to_timestamp(t.at/1000.0)`
+				if(verified.n!==entries.length)throw Error('write count mismatch')
+			}
 			const now=Date.now()
 			for(const {id,at} of entries){
 				maxWriteDelay=Math.max(maxWriteDelay,now-at)
@@ -103,8 +128,9 @@ export async function main(){
 				maxAge=Math.max(maxAge,now-previous)
 				if(now-previous>300000)late++
 			}
-		},deadline)
+		},deadline,{diagnostics})
 		console.log('EU',result)
+		console.log('EU requests',JSON.stringify(diagnostics))
 		console.log('EU freshness (ms)',JSON.stringify({elapsed:Date.now()-started,maxGap,maxAge,maxWriteDelay,late}))
 		if(late)console.warn('::warning::EU items older than 5 minutes before write: '+late)
 		if(result.missing){

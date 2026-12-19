@@ -31,9 +31,29 @@ test('a slow request cannot keep completed quotes out of Neon',async()=>{
 	assert.deepEqual(saved,[['fast'],['slow']])
 })
 test('a failed Neon batch cannot be counted as a complete refresh',async()=>{
-	const stats=await collect(['a','b'],async()=>({at,lots:[]}),async()=>{throw Error('database')},Infinity,{spacing:0})
+	const stats=await collect(['a','b'],async()=>({at,lots:[]}),async()=>{throw Error('database')},Infinity,{spacing:0,writeRetryMs:0})
 	assert.equal(stats.saved,0)
 	assert.equal(stats.missing,2)
+})
+test('a transient write failure retries the same observation, not the auction request',async()=>{
+	let fetched=0
+	const attempts=[]
+	const stats=await collect(['a'],async()=>{fetched++;return {at,lots:[]}},async rows=>{
+		attempts.push(rows[0].at)
+		if(attempts.length===1)throw Error('network')
+	},Infinity,{spacing:0,writeRetryMs:0})
+	assert.equal(fetched,1)
+	assert.deepEqual(attempts,[at,at])
+	assert.equal(stats.saved,1)
+})
+test('a recovered pass resets the error streak and allows handoff',async()=>{
+	const passes=[false,true,false,true]
+	let renewals=0
+	const result=await maintain({passes:4,now:()=>0,wait:async()=>{},queued:async()=>false,
+		run:()=>passes.shift(),renew:()=>renewals++})
+	assert.equal(result,0)
+	assert.equal(renewals,1)
+	assert.equal(passes.length,0)
 })
 test('delayed events are covered every 240s from start, then a pending run takes over',async()=>{
 	let clock=0

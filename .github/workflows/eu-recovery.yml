@@ -58,7 +58,9 @@ jobs:
             // A killed worker can leave the database lease held for five minutes.
             if(last.conclusion!=='success'){
               const repeated=runs.length>=3&&runs.slice(0,3).every(r=>r.conclusion!=='success')
-              return Math.max(0,Date.parse(last.updated_at)+(repeated?900000:300000)-Date.now())
+              // The normal error path releases its lease with a 30-second cooldown.
+              const pause=last.conclusion==='failure'?30000:300000
+              return Math.max(0,Date.parse(last.updated_at)+(repeated?900000:pause)-Date.now())
             }
             return Math.max(0,Date.parse(last.run_started_at??last.created_at)+200000-Date.now())
           }

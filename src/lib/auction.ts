@@ -4,7 +4,8 @@ const cache=new Map<string,{lots:Lot[];at:number}>()
 const scheduled=process.env.EU_SCHEDULED==='1'
 // Pace starts independently of the time EXBO takes to return a lot list.
 export const scheduledInterval=420
-export const scheduledConcurrency=36
+const scheduledTimeout=25_000
+export const scheduledConcurrency=Math.ceil(scheduledTimeout/scheduledInterval)
 const interval=scheduled?scheduledInterval:1200
 let next=0
 let queue=Promise.resolve()
@@ -65,7 +66,7 @@ async function requestLots(id:string) {
 			queue=slot.then(()=>{},()=>{})
 			const auth=await slot
 			const response=await fetch('https://eapi.stalzone.com/EU/auction/'+encodeURIComponent(id)+'/lots?limit=100&offset=0&sort=buyout_price&order=asc&additional=true',{
-				headers:{Authorization:'Bearer '+auth},cache:'no-store',signal:AbortSignal.timeout(15000),redirect:'error'
+				headers:{Authorization:'Bearer '+auth},cache:'no-store',signal:AbortSignal.timeout(scheduled?scheduledTimeout:15000),redirect:'error'
 			})
 			throttle(response)
 			if(response.status===401||response.status===403)throw Error('auth')

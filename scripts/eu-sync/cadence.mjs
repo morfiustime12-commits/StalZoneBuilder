@@ -37,19 +37,21 @@ function refresh(){
 }
 
 export async function maintain({passes=maxPasses,now=Date.now,wait=sleep,queued=successor,run=refresh,renew}={}){
-	let failed=0
+	let consecutiveFailures=0
 	for(let i=0;i<passes;i++){
 		const start=now()
 		console.log('EU pass',i+1,'started',new Date(start).toISOString())
-		if(!run()){
-			failed++
+		if(run()){
+			consecutiveFailures=0
+		}else{
+			consecutiveFailures++
 			console.warn('::warning::EU pass incomplete')
-			if(failed>=2)break
+			if(consecutiveFailures>=2)break
 		}
 		const next=start+period
 		if(i+1===passes){
-			// A single handoff is possible only after a fully successful window.
-			if(renew&&!failed){
+			// An earlier transient failure must not block a healthy handoff.
+			if(renew&&!consecutiveFailures){
 				await wait(Math.max(0,next-50000-now()))
 				if(!await queued())renew()
 			}
@@ -62,7 +64,7 @@ export async function maintain({passes=maxPasses,now=Date.now,wait=sleep,queued=
 		}
 		await wait(Math.max(0,next-now()))
 	}
-	return failed
+	return consecutiveFailures
 }
 
 if(import.meta.main){
