@@ -1,4 +1,5 @@
 import {spawnSync} from 'node:child_process'
+import {appendFileSync} from 'node:fs'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
@@ -28,13 +29,13 @@ async function successor(){
 
 function refresh(){
 	// Each pass has its own EXBO token cache and lot cache.
-	const {GH_TOKEN,...env}=process.env
+	const {GH_TOKEN,GITHUB_OUTPUT,...env}=process.env
 	const run=fileURLToPath(new URL('./run.mjs',import.meta.url))
 	const result=spawnSync(process.execPath,[run],{env,stdio:'inherit',timeout:280_000})
 	return result.status===0
 }
 
-export async function maintain({passes=maxPasses,now=Date.now,wait=sleep,queued=successor,run=refresh}={}){
+export async function maintain({passes=maxPasses,now=Date.now,wait=sleep,queued=successor,run=refresh,renew}={}){
 	let failed=0
 	for(let i=0;i<passes;i++){
 		const start=now()
@@ -44,8 +45,15 @@ export async function maintain({passes=maxPasses,now=Date.now,wait=sleep,queued=
 			console.warn('::warning::EU pass incomplete')
 			if(failed>=2)break
 		}
-		if(i+1===passes)break
 		const next=start+period
+		if(i+1===passes){
+			// A single handoff is possible only after a fully successful window.
+			if(renew&&!failed){
+				await wait(Math.max(0,next-30000-now()))
+				if(!await queued())renew()
+			}
+			break
+		}
 		await wait(Math.max(0,next-handoff-now()))
 		if(await queued()){
 			console.log('Handing off EU sync to the next GitHub Actions run')
@@ -57,6 +65,9 @@ export async function maintain({passes=maxPasses,now=Date.now,wait=sleep,queued=
 }
 
 if(import.meta.main){
-	const passes=process.env.EU_MAINTAIN==='true'?maxPasses:1
-	if(await maintain({passes}))process.exitCode=1
+	const mode=process.env.EU_MODE
+	const passes=mode==='continue'?maxPasses:1
+	const renew=['start','continue'].includes(mode)?
+		()=>appendFileSync(process.env.GITHUB_OUTPUT,'renew=true\n'):undefined
+	if(await maintain({passes,renew}))process.exitCode=1
 }

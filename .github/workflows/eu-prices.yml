@@ -4,10 +4,11 @@ on:
     - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
-      maintain:
-        description: Cover delayed schedule events for up to one hour
-        type: boolean
-        default: false
+      mode:
+        description: One check, start automatic refresh or continue the current schedule
+        type: choice
+        options: [once, start, continue]
+        default: once
 
 permissions:
   contents: read
@@ -19,9 +20,11 @@ concurrency:
 
 jobs:
   sync:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.EU_PRICE_SYNC_ENABLED == 'true')
+    if: github.ref == 'refs/heads/main' && (inputs.mode == 'once' || vars.EU_PRICE_SYNC_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 62
+    outputs:
+      renew: ${{ steps.prices.outputs.renew }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -34,10 +37,11 @@ jobs:
         working-directory: scripts/eu-sync
       - run: node --test scripts/eu-sync/run.test.mjs
       - name: Refresh EU prices in Neon
+        id: prices
         run: node scripts/eu-sync/cadence.mjs
         env:
           GH_TOKEN: ${{ github.token }}
-          EU_MAINTAIN: ${{ vars.EU_PRICE_SYNC_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.maintain) }}
+          EU_MODE: ${{ github.event_name == 'schedule' && 'continue' || inputs.mode }}
           EU_SCHEDULED: '1'
           DATABASE_URL: ${{ secrets.EU_DATABASE_URL }}
           EXBO_CLIENT_ID: ${{ secrets.EXBO_CLIENT_ID }}
@@ -46,3 +50,24 @@ jobs:
           EXBO_CLIENT_SECRET_2: ${{ secrets.EXBO_CLIENT_SECRET_2 }}
           EXBO_CLIENT_ID_3: ${{ secrets.EXBO_CLIENT_ID_3 }}
           EXBO_CLIENT_SECRET_3: ${{ secrets.EXBO_CLIENT_SECRET_3 }}
+
+  # No checkout, EXBO or database credentials in the dispatch job.
+  handoff:
+    needs: sync
+    if: needs.sync.outputs.renew == 'true' && vars.EU_PRICE_SYNC_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Request the next window only when the schedule queue is empty
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/eu-prices.yml"
+          runs=$(gh api "$endpoint/runs?branch=main&per_page=20")
+          pending=$(jq --argjson n "$GITHUB_RUN_NUMBER" '[.workflow_runs[] | select(.run_number > $n and .status != "completed")] | length' <<< "$runs")
+          if [[ "$pending" == 0 ]]; then
+            gh workflow run eu-prices.yml --ref main -R "$GITHUB_REPOSITORY" -f mode=continue
+          fi

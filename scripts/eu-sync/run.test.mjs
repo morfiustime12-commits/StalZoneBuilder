@@ -29,6 +29,20 @@ test('bounded coverage, one-shot checks and persistent errors',async()=>{
 	assert.equal(count,13)
 	assert.equal(await maintain({...options,run:()=>false}),2)
 })
+test('one automatic handoff after a successful window only, no duplicate if queued',async()=>{
+	let renewals=0,clock=0
+	const options={now:()=>clock,wait:async ms=>{clock+=ms},queued:async()=>false,
+		run:()=>{clock+=200000;return true},renew:()=>renewals++}
+	await maintain({...options,passes:1})
+	assert.equal(clock,270000)
+	assert.equal(renewals,1)
+	await maintain(options)
+	assert.equal(clock,270000+11*300000+270000)
+	assert.equal(renewals,2)
+	await maintain({...options,passes:1,queued:async()=>true})
+	await maintain({...options,passes:1,run:()=>false})
+	assert.equal(renewals,2)
+})
 test('one request per catalog item, including empty results, with quality classes',async()=>{
 	const written=new Map()
 	const stats=await collect(ids,async id=>({at,lots:id===ids[0]?[{...lot,additional:{qlt:1}}]:[]}),
