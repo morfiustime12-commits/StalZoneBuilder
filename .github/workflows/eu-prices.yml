@@ -1,0 +1,40 @@
+name: EU auction prices
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: builder-eu-prices
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.EU_PRICE_SYNC_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: scripts/eu-sync
+      - run: node --test scripts/eu-sync/run.test.mjs
+      - name: Refresh EU prices in Neon
+        run: node scripts/eu-sync/run.mjs
+        env:
+          EU_SCHEDULED: '1'
+          DATABASE_URL: ${{ secrets.EU_DATABASE_URL }}
+          EXBO_CLIENT_ID: ${{ secrets.EXBO_CLIENT_ID }}
+          EXBO_CLIENT_SECRET: ${{ secrets.EXBO_CLIENT_SECRET }}
+          EXBO_CLIENT_ID_2: ${{ secrets.EXBO_CLIENT_ID_2 }}
+          EXBO_CLIENT_SECRET_2: ${{ secrets.EXBO_CLIENT_SECRET_2 }}
+          EXBO_CLIENT_ID_3: ${{ secrets.EXBO_CLIENT_ID_3 }}
+          EXBO_CLIENT_SECRET_3: ${{ secrets.EXBO_CLIENT_SECRET_3 }}
