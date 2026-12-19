@@ -67,11 +67,12 @@ export async function main(){
 		// Oldest first to recover missed positions after a transient failure.
 		const ids=[...articles].sort((a,b)=>(ages.get(a)??0)-(ages.get(b)??0))
 		const result=await collect(ids,fetchLots,async entries=>{
-			await sql`insert into public.builder_eu_prices(item_id,prices,checked_at)
+			const written=await sql`insert into public.builder_eu_prices(item_id,prices,checked_at)
 				select id,prices,to_timestamp(at/1000.0) from jsonb_to_recordset(${JSON.stringify(entries)}::jsonb) as t(id text, prices jsonb, at bigint)
 				on conflict(item_id) do update set prices=excluded.prices,checked_at=excluded.checked_at
-				where builder_eu_prices.checked_at<excluded.checked_at`
-			console.log('EU · processed',entries.length)
+				where builder_eu_prices.checked_at<excluded.checked_at returning item_id`
+			if(written.length!==entries.length)throw Error('write count mismatch')
+			console.log('EU · written',written.length)
 		},deadline)
 		console.log('EU',result)
 		if(result.missing){

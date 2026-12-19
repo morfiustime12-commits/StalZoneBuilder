@@ -3,9 +3,15 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      maintain:
+        description: Cover delayed schedule events for up to one hour
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: builder-eu-prices
@@ -15,7 +21,7 @@ jobs:
   sync:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.EU_PRICE_SYNC_ENABLED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 62
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -28,8 +34,10 @@ jobs:
         working-directory: scripts/eu-sync
       - run: node --test scripts/eu-sync/run.test.mjs
       - name: Refresh EU prices in Neon
-        run: node scripts/eu-sync/run.mjs
+        run: node scripts/eu-sync/cadence.mjs
         env:
+          GH_TOKEN: ${{ github.token }}
+          EU_MAINTAIN: ${{ vars.EU_PRICE_SYNC_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.maintain) }}
           EU_SCHEDULED: '1'
           DATABASE_URL: ${{ secrets.EU_DATABASE_URL }}
           EXBO_CLIENT_ID: ${{ secrets.EXBO_CLIENT_ID }}

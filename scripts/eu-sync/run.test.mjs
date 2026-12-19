@@ -1,10 +1,34 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {collect} from './run.mjs'
+import {maintain,waiting} from './cadence.mjs'
 import catalog from './catalog.json' with {type:'json'}
 const ids=Object.values(catalog).flat()
 const at=Date.now()
 const lot={amount:1,buyoutPrice:300,endTime:new Date(at+60000).toISOString()}
+test('delayed events are covered every 300s from start, then a pending run takes over',async()=>{
+	let clock=0
+	const starts=[]
+	const failed=await maintain({
+		now:()=>clock,wait:async ms=>{clock+=ms},
+		run:()=>{starts.push(clock);clock+=210000;return true},
+		queued:async()=>{clock+=1000;return starts.length===3}
+	})
+	assert.equal(failed,0)
+	assert.deepEqual(starts,[0,300000,600000])
+	assert.ok(waiting([{head_branch:'main',run_number:12,status:'pending'}],11))
+	assert.ok(!waiting([{head_branch:'main',run_number:10,status:'pending'},
+		{head_branch:'main',run_number:12,status:'completed'}],11))
+})
+test('bounded coverage, one-shot checks and persistent errors',async()=>{
+	let count=0
+	const options={now:()=>0,wait:async()=>{},queued:async()=>false,run:()=>{count++;return true}}
+	await maintain({...options,passes:1})
+	assert.equal(count,1)
+	await maintain(options)
+	assert.equal(count,13)
+	assert.equal(await maintain({...options,run:()=>false}),2)
+})
 test('one request per catalog item, including empty results, with quality classes',async()=>{
 	const written=new Map()
 	const stats=await collect(ids,async id=>({at,lots:id===ids[0]?[{...lot,additional:{qlt:1}}]:[]}),
